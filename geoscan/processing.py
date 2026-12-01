@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-from bisect import bisect_right
 from pathlib import Path
 from typing import Callable
 
@@ -18,6 +17,15 @@ Progress = Callable[[str, int, str | None], None]
 
 def _magick() -> str | None:
     return shutil.which("magick") or shutil.which("convert")
+
+
+def _magick_limits() -> list[str]:
+    """Use disk-backed cache for large GeoTIFFs instead of exhausting RAM."""
+    return [
+        "-limit", "memory", "256MiB",
+        "-limit", "map", "1GiB",
+        "-limit", "disk", "8GiB",
+    ]
 
 
 def _source_arg(source: Path) -> str:
@@ -35,7 +43,7 @@ def render_preview(profile: RasterProfile, destination: Path) -> None:
     if profile.kind == "elevation":
         render_dem_preview(profile, destination)
         return
-    options = [command, _source_arg(source), "-thumbnail", "1200x820"]
+    options = [command, *_magick_limits(), _source_arg(source), "-thumbnail", "1200x820"]
     if profile.kind in ("elevation", "thermal", "scalar"):
         options += ["-auto-level", "-colorspace", "sRGB"]
     else:
@@ -64,22 +72,26 @@ def _ramp_color(value: float) -> tuple[int, int, int]:
     return stops[-1][1]
 
 
+def _nodata_color() -> tuple[int, int, int]:
+    return (18, 30, 43)
+
+
 def render_dem_preview(profile: RasterProfile, destination: Path) -> None:
     command = _magick()
     if command is None:
         raise RuntimeError("Для DEM preview нужен ImageMagick")
     size = 256
     grid = _height_grid(profile, size)
-    ordered = sorted(value for row in grid for value in row)
-    denominator = max(1, len(ordered) - 1)
     pixels = bytearray()
     for row in grid:
         for value in row:
-            equalized = bisect_right(ordered, value) / denominator
-            pixels.extend(_ramp_color(equalized))
+            if value <= 0.001:
+                pixels.extend(_nodata_color())
+            else:
+                pixels.extend(_ramp_color(value))
     ppm = f"P6\n{size} {size}\n255\n".encode("ascii") + bytes(pixels)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    completed = subprocess.run([command, "ppm:-", "-strip", "PNG32:" + str(destination)], input=ppm, capture_output=True, timeout=600)
+    completed = subprocess.run([command, *_magick_limits(), "ppm:-", "-strip", "PNG32:" + str(destination)], input=ppm, capture_output=True, timeout=600)
     if completed.returncode != 0 or not destination.is_file():
         output = completed.stderr or completed.stdout
         message = output.decode("utf-8", "replace") if isinstance(output, bytes) else str(output or "Не удалось создать DEM preview")
@@ -99,7 +111,7 @@ def render_style_preview(profile: RasterProfile, style: str, destination: Path) 
     if style != "thermal":
         raise ValueError(f"Неизвестный стиль {style}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    options = [command, _source_arg(Path(profile.source)), "-thumbnail", "1200x820", "-auto-level", "+level-colors", "#092a66,#f04e32", "-strip", "PNG32:" + str(destination)]
+    options = [command, *_magick_limits(), _source_arg(Path(profile.source)), "-thumbnail", "1200x820", "-auto-level", "+level-colors", "#092a66,#f04e32", "-strip", "PNG32:" + str(destination)]
     completed = subprocess.run(options, capture_output=True, text=True, timeout=600)
     if completed.returncode != 0 or not destination.is_file():
         raise RuntimeError((completed.stderr or completed.stdout or "Не удалось применить цветовую схему")[-1200:])
@@ -112,7 +124,7 @@ def _height_grid(profile: RasterProfile, size: int = 65) -> list[list[float]]:
     with tempfile.NamedTemporaryFile(prefix="geoscan-height-", suffix=".raw", delete=False) as handle:
         raw_path = Path(handle.name)
     try:
-        options = [command, _source_arg(Path(profile.source)), "-resize", f"{size}x{size}!", "-auto-level", "-depth", "8", "gray:" + str(raw_path)]
+        options = [command, *_magick_limits(), _source_arg(Path(profile.source)), "-colorspace", "gray", "-resize", f"{size}x{size}!", "-auto-level", "-depth", "8", "gray:" + str(raw_path)]
         completed = subprocess.run(options, capture_output=True, text=True, timeout=900)
         if completed.returncode != 0:
             raise RuntimeError((completed.stderr or completed.stdout or "Не удалось прочитать DEM")[-1200:])
@@ -156,7 +168,7 @@ def build_image_pyramid(preview: Path, destination: Path, max_level: int = 3) ->
                 crop_height = max(1, bottom - top)
                 target = destination / str(level) / str(tile_x) / f"{tile_y}.png"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                options = [command, str(preview), "-crop", f"{crop_width}x{crop_height}+{left}+{top}", "+repage", "-resize", "256x256!", "PNG32:" + str(target)]
+                options = [command, *_magick_limits(), str(preview), "-crop", f"{crop_width}x{crop_height}+{left}+{top}", "+repage", "-resize", "256x256!", "PNG32:" + str(target)]
                 completed = subprocess.run(options, capture_output=True, text=True, timeout=120)
                 if completed.returncode != 0:
                     raise RuntimeError((completed.stderr or completed.stdout or "Не удалось построить image pyramid")[-1200:])

@@ -50,8 +50,8 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
       // viewer useful in an offline Docker environment.
       viewer.imageryLayers.addImageryProvider(new Cesium.GridImageryProvider({
         cells: 16,
-        color: Cesium.Color.fromCssColorString("#83b9d8").withAlpha(0.35),
-        glowColor: Cesium.Color.fromCssColorString("#73d6c6").withAlpha(0.05),
+        color: Cesium.Color.fromCssColorString("#83b9d8").withAlpha(0.16),
+        glowColor: Cesium.Color.fromCssColorString("#73d6c6").withAlpha(0.02),
         glowWidth: 2,
         backgroundColor: Cesium.Color.TRANSPARENT,
       }));
@@ -98,21 +98,43 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
       onError(dataset.message || "Для набора нет корректных WGS84-границ");
       return;
     }
-    const styleUrl = style === "thermal" || dataset.kind === "elevation"
+    const useSingleImage = style === "thermal" || dataset.kind === "elevation";
+    const styleUrl = useSingleImage
       ? `/data/${encodeURIComponent(dataset.id)}/style/thermal.png`
       : dataset.previewUrl;
     try {
       // Keep a 2D raster visible for DEMs as well. The 3D mesh is an optional
       // enhancement and should never leave the map blank when it is absent or
       // still loading.
-      if (styleUrl) {
+      if (useSingleImage && styleUrl) {
         void Cesium.SingleTileImageryProvider.fromUrl(styleUrl, { rectangle }).then((provider) => {
           if (!disposed && !viewer.isDestroyed()) {
-            imageryRef.current = viewer.imageryLayers.addImageryProvider(provider);
+            const layer = viewer.imageryLayers.addImageryProvider(provider);
+            layer.alpha = 0.88;
+            imageryRef.current = layer;
           }
         }).catch((cause) => {
           if (!disposed) onError(`Не удалось подключить изображение: ${cause instanceof Error ? cause.message : String(cause)}`);
         });
+      } else if (dataset.imageryUrl) {
+        // The generated pyramid has one tile at level 0 and 2^level tiles
+        // on each axis. A local geographic tiling scheme matches that layout.
+        const tilingScheme = new Cesium.GeographicTilingScheme({
+          rectangle,
+          numberOfLevelZeroTilesX: 1,
+          numberOfLevelZeroTilesY: 1,
+        });
+        const provider = new Cesium.UrlTemplateImageryProvider({
+          url: dataset.imageryUrl,
+          rectangle,
+          tilingScheme,
+          maximumLevel: 3,
+          tileWidth: 256,
+          tileHeight: 256,
+        });
+        const layer = viewer.imageryLayers.addImageryProvider(provider);
+        layer.alpha = 0.94;
+        imageryRef.current = layer;
       }
     } catch (error) {
       onError(`Не удалось подключить изображение: ${error instanceof Error ? error.message : String(error)}`);
@@ -138,7 +160,7 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
     const cameraHeight = Math.max(1_000, Math.max(latitudeMeters, longitudeMeters) * 2.5);
     viewer.camera.flyTo({
       destination: Cesium.Cartesian3.fromDegrees(centerLongitude, centerLatitude, cameraHeight),
-      orientation: { heading: 0, pitch: Cesium.Math.toRadians(-90), roll: 0 },
+      orientation: { heading: 0, pitch: Cesium.Math.toRadians(dataset.tilesetUrl ? -62 : -78), roll: 0 },
       duration: 0.8,
     });
     return () => {
