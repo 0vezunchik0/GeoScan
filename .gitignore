@@ -1,0 +1,22 @@
+generated/
+.venv/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+
+# Provided input data and local source documents are kept outside Git.
+tiff/
+*.tif
+*.tiff
+*.aux.xml
+*.docx
+
+# Local IDE and legacy prototype files.
+.idea/
+backend/
+main.py
+tests/
+envoirment.yml
+frontend/app.js
+frontend/style.css

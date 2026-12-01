@@ -1,0 +1,26 @@
+services:
+  geoscan:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    # Keep generated products writable by the host developer account.
+    # Override GEOSCAN_UID/GEOSCAN_GID when the local account uses another id.
+    user: "${GEOSCAN_UID:-1000}:${GEOSCAN_GID:-1000}"
+    init: true
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./tiff:/app/tiff:ro
+      - ./generated:/app/generated
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
