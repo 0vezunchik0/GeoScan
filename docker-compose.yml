@@ -11,8 +11,9 @@ services:
     init: true
     environment:
       PYTHONUNBUFFERED: "1"
+      GEOSCAN_DATA_DIR: "/app/MyTest"
     volumes:
-      - ./tiff:/app/tiff:ro
+      - ./MyTest:/app/MyTest:ro
       - ./generated:/app/generated
     healthcheck:
       test:

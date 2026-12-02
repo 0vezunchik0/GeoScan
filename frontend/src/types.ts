@@ -30,9 +30,12 @@ export interface Dataset {
   valid_percent: number | null;
   statistics: Record<string, number> | null;
   has_overviews: boolean;
+  overview_count?: number;
   previewUrl: string | null;
   imageUrl: string | null;
   imageryUrl: string | null;
+  thermalImageryUrl: string | null;
+  imageryMaxLevel: number | null;
   tilesetUrl: string | null;
   generated: boolean;
   currentJob: Job | null;

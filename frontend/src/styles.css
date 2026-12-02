@@ -69,4 +69,5 @@ select { width: 100%; padding: 8px 9px; border: 1px solid var(--line); border-ra
 footer { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 15px; color: var(--muted); font-size: 11px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .map-hint { position: fixed; z-index: 4; right: 26px; bottom: 22px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); background: rgba(6,16,30,.78); font-size: 12px; pointer-events: none; }
+@media (min-width: 900px) { .cesium-map { left: 420px; width: auto; } }
 @media (max-width: 700px) { .topbar { padding: 0 14px; } .brand > span:last-child { display: none; } .sidebar { top: 70px; bottom: 12px; left: 12px; width: min(360px, calc(100vw - 24px)); } .map-hint { display: none; } }

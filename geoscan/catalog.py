@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import shutil
 import threading
@@ -9,16 +11,44 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .processing import build_dataset
+from .processing import build_dataset, max_tile_level
 from .tiff import RasterProfile, inspect_raster
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def discover_source_root(root: Path) -> Path:
+    """Find the dataset directory without assuming the historical tiff/ name."""
+    root = root.resolve()
+    configured = os.environ.get("GEOSCAN_DATA_DIR")
+    candidates: list[Path] = []
+    if configured:
+        candidate = Path(configured)
+        candidates.append(candidate if candidate.is_absolute() else root / candidate)
+    candidates.extend([root / "MyTest", root / "tiff", root / "data"])
+    for candidate in candidates:
+        try:
+            if candidate.is_dir() and any(
+                path.is_file() and path.suffix.lower() in {".tif", ".tiff"} for path in candidate.rglob("*")
+            ):
+                return candidate.resolve()
+        except OSError:
+            continue
+    return candidates[0].resolve()
 
 
 def slugify(value: str) -> str:
     value = value.lower().replace("ё", "е")
     value = re.sub(r"[^a-z0-9]+", "-", value).strip("-")
     return value[:60] or "dataset"
+
+
+def _file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class Catalog:
@@ -34,66 +64,104 @@ class Catalog:
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="geoscan")
         self.scan()
 
+    def _candidate_files(self) -> list[Path]:
+        files: list[Path] = []
+        for root in (self.source_root, self.upload_root):
+            if not root.is_dir():
+                continue
+            files.extend(
+                sorted(
+                    (
+                        path.resolve()
+                        for path in root.rglob("*")
+                        if path.is_file() and path.suffix.lower() in {".tif", ".tiff"}
+                    ),
+                    key=lambda path: str(path).lower(),
+                )
+            )
+        return files
+
     def scan(self) -> None:
-        roots = (self.source_root, self.upload_root)
-        files = sorted(
-            {
-                path.resolve()
-                for root in roots
-                if root.is_dir()
-                for path in root.rglob("*")
-                if path.is_file() and path.suffix.lower() in {".tif", ".tiff"}
-            },
-            key=lambda path: str(path).lower(),
-        )
-        with self._lock:
-            for path in files:
+        files = self._candidate_files()
+        # The source dataset wins over an identical copy in generated/uploads.
+        # Full hashing is only needed for files that share a byte size.
+        sizes: dict[int, int] = {}
+        for path in files:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            sizes[size] = sizes.get(size, 0) + 1
+        seen_hashes: dict[str, Path] = {}
+        profiles: dict[str, RasterProfile] = {}
+        for path in files:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if sizes.get(size, 0) > 1:
                 try:
-                    base = slugify(path.stem)
-                    dataset_id = base
-                    suffix = 2
-                    while dataset_id in self._profiles and Path(self._profiles[dataset_id].source) != path:
-                        dataset_id = f"{base}-{suffix}"
-                        suffix += 1
-                    profile = inspect_raster(path, dataset_id)
-                    generated_metadata = self.generated_root / dataset_id / "dataset.json"
-                    if generated_metadata.is_file():
-                        try:
-                            import json
-                            metadata = json.loads(generated_metadata.read_text(encoding="utf-8"))
-                            profile.preview_url = metadata.get("previewUrl")
-                            profile.tileset_url = metadata.get("tilesetUrl")
-                        except (OSError, ValueError):
-                            pass
-                    self._profiles[dataset_id] = profile
-                except Exception as error:
-                    dataset_id = slugify(path.stem)
-                    self._profiles[dataset_id] = RasterProfile(
-                        id=dataset_id,
-                        name=path.stem,
-                        source=str(path),
-                        width=0,
-                        height=0,
-                        bands=0,
-                        bits_per_sample=[],
-                        sample_format=[],
-                        compression=0,
-                        tiled=False,
-                        tile_size=None,
-                        crs=None,
-                        crs_name=None,
-                        bounds_native=None,
-                        bounds=None,
-                        pixel_size=None,
-                        nodata=None,
-                        extra_samples=[],
-                        kind="unknown",
-                        status="invalid",
-                        message=str(error),
-                        valid_percent=None,
-                        statistics=None,
-                        has_overviews=False,
-                    )
+                    digest = _file_hash(path)
+                except OSError:
+                    digest = ""
+                if digest and digest in seen_hashes:
+                    continue
+                if digest:
+                    seen_hashes[digest] = path
+            try:
+                base = slugify(path.stem)
+                dataset_id = base
+                suffix = 2
+                while dataset_id in profiles and Path(profiles[dataset_id].source) != path:
+                    dataset_id = f"{base}-{suffix}"
+                    suffix += 1
+                profile = inspect_raster(path, dataset_id)
+                generated_metadata = self.generated_root / dataset_id / "dataset.json"
+                if generated_metadata.is_file():
+                    try:
+                        import json
+                        metadata = json.loads(generated_metadata.read_text(encoding="utf-8"))
+                        profile.preview_url = metadata.get("previewUrl")
+                        profile.tileset_url = metadata.get("tilesetUrl")
+                    except (OSError, ValueError):
+                        pass
+                profiles[dataset_id] = profile
+            except Exception as error:
+                base = slugify(path.stem)
+                dataset_id = base
+                suffix = 2
+                while dataset_id in profiles:
+                    dataset_id = f"{base}-{suffix}"
+                    suffix += 1
+                profiles[dataset_id] = RasterProfile(
+                    id=dataset_id,
+                    name=path.stem,
+                    source=str(path),
+                    width=0,
+                    height=0,
+                    bands=0,
+                    bits_per_sample=[],
+                    sample_format=[],
+                    compression=0,
+                    tiled=False,
+                    tile_size=None,
+                    crs=None,
+                    crs_name=None,
+                    bounds_native=None,
+                    bounds=None,
+                    pixel_size=None,
+                    nodata=None,
+                    extra_samples=[],
+                    kind="unknown",
+                    status="invalid",
+                    message=str(error),
+                    valid_percent=None,
+                    statistics=None,
+                    has_overviews=False,
+                    overview_count=0,
+                )
+        with self._lock:
+            self._profiles = profiles
 
     def ids(self) -> list[str]:
         with self._lock:
@@ -233,14 +301,25 @@ class Catalog:
             destination.unlink(missing_ok=True)
             raise
 
-    @staticmethod
-    def public_profile(profile: RasterProfile) -> dict[str, Any]:
+    def public_profile(self, profile: RasterProfile) -> dict[str, Any]:
         data = profile.public()
         data.pop("source", None)
-        data["previewUrl"] = profile.preview_url
-        data["tilesetUrl"] = profile.tileset_url
-        data["imageUrl"] = profile.preview_url
-        data["imageryUrl"] = f"/data/{profile.id}/imagery/tiles/{{z}}/{{x}}/{{y}}.png" if profile.preview_url else None
+        product_root = self.output_dir(profile.id)
+        preview_file = product_root / "preview.png"
+        fallback_preview = f"/data/{profile.id}/preview.png" if profile.bounds and profile.status != "error" else None
+        preview_url = f"/data/{profile.id}/preview.png" if preview_file.is_file() else fallback_preview
+        data["previewUrl"] = preview_url
+        data["tilesetUrl"] = profile.tileset_url if (product_root / "terrain" / "tileset.json").is_file() else None
+        data["imageUrl"] = preview_url
+        has_pyramid = (product_root / "imagery" / "tiles").is_dir()
+        data["imageryUrl"] = f"/data/{profile.id}/imagery/tiles/{{z}}/{{x}}/{{y}}.png" if has_pyramid else None
+        data["imageryMaxLevel"] = max_tile_level(profile) if has_pyramid else None
+        if not has_pyramid:
+            data["thermalImageryUrl"] = None
+        elif profile.kind == "elevation":
+            data["thermalImageryUrl"] = data["imageryUrl"]
+        else:
+            data["thermalImageryUrl"] = f"/data/{profile.id}/imagery/thermal/{{z}}/{{x}}/{{y}}.png"
         return data
 
     def datasets(self) -> list[dict[str, Any]]:
@@ -249,7 +328,7 @@ class Catalog:
             profiles = list(self._profiles.values())
         for profile in sorted(profiles, key=lambda item: item.name.lower()):
             data = self.public_profile(profile)
-            data["generated"] = self.output_dir(profile.id).is_dir()
+            data["generated"] = (self.output_dir(profile.id) / "dataset.json").is_file()
             data["currentJob"] = self.current_job(profile.id)
             result.append(data)
         return result

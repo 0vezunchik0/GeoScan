@@ -98,37 +98,44 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
       onError(dataset.message || "Для набора нет корректных WGS84-границ");
       return;
     }
-    const useSingleImage = style === "thermal" || dataset.kind === "elevation";
-    const styleUrl = useSingleImage
-      ? `/data/${encodeURIComponent(dataset.id)}/style/thermal.png`
-      : dataset.previewUrl;
+    const styleUrl = `/data/${encodeURIComponent(dataset.id)}/style/thermal.png`;
+    const pyramidUrl = style === "thermal"
+      ? dataset.thermalImageryUrl || dataset.imageryUrl
+      : dataset.imageryUrl;
+    const singleImageUrl = pyramidUrl
+      ? null
+      : style === "thermal"
+        ? styleUrl
+        : dataset.previewUrl;
     try {
       // Keep a 2D raster visible for DEMs as well. The 3D mesh is an optional
       // enhancement and should never leave the map blank when it is absent or
       // still loading.
-      if (useSingleImage && styleUrl) {
-        void Cesium.SingleTileImageryProvider.fromUrl(styleUrl, { rectangle }).then((provider) => {
+      if (singleImageUrl) {
+        void Cesium.SingleTileImageryProvider.fromUrl(singleImageUrl, { rectangle }).then((provider) => {
           if (!disposed && !viewer.isDestroyed()) {
             const layer = viewer.imageryLayers.addImageryProvider(provider);
-            layer.alpha = 0.88;
+            layer.alpha = 0.94;
             imageryRef.current = layer;
           }
         }).catch((cause) => {
           if (!disposed) onError(`Не удалось подключить изображение: ${cause instanceof Error ? cause.message : String(cause)}`);
         });
-      } else if (dataset.imageryUrl) {
+      } else if (pyramidUrl) {
         // The generated pyramid has one tile at level 0 and 2^level tiles
         // on each axis. A local geographic tiling scheme matches that layout.
+        // Levels beyond the pre-built preview pyramid are generated from the
+        // source raster on demand, so zooming in keeps native detail.
         const tilingScheme = new Cesium.GeographicTilingScheme({
           rectangle,
           numberOfLevelZeroTilesX: 1,
           numberOfLevelZeroTilesY: 1,
         });
         const provider = new Cesium.UrlTemplateImageryProvider({
-          url: dataset.imageryUrl,
+          url: pyramidUrl,
           rectangle,
           tilingScheme,
-          maximumLevel: 3,
+          maximumLevel: dataset.imageryMaxLevel ?? 3,
           tileWidth: 256,
           tileHeight: 256,
         });
@@ -146,7 +153,7 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
           tileset.destroy();
           return;
         }
-        tileset.maximumScreenSpaceError = 8;
+        tileset.maximumScreenSpaceError = 4;
         viewer.scene.primitives.add(tileset);
         tilesetRef.current = tileset;
       }).catch((cause) => {
@@ -158,9 +165,14 @@ export function CesiumMap({ dataset, style, onEngineReady, onError }: CesiumMapP
     const latitudeMeters = Math.abs(dataset.bounds![3] - dataset.bounds![1]) * 111_000;
     const longitudeMeters = Math.abs(dataset.bounds![2] - dataset.bounds![0]) * 111_000 * Math.cos(Cesium.Math.toRadians(centerLatitude));
     const cameraHeight = Math.max(1_000, Math.max(latitudeMeters, longitudeMeters) * 2.5);
-    viewer.camera.flyTo({
-      destination: Cesium.Cartesian3.fromDegrees(centerLongitude, centerLatitude, cameraHeight),
-      orientation: { heading: 0, pitch: Cesium.Math.toRadians(dataset.tilesetUrl ? -62 : -78), roll: 0 },
+    // Orienting the camera toward the rectangle centre avoids the sideways
+    // offset that a destination + pitch pair introduces.
+    const pitch = Cesium.Math.toRadians(dataset.tilesetUrl ? -62 : -78);
+    const center = Cesium.Cartesian3.fromDegrees(centerLongitude, centerLatitude);
+    const radius = Math.max(50, Math.max(latitudeMeters, longitudeMeters) / 2);
+    const range = cameraHeight / Math.sin(Math.abs(pitch));
+    viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(center, radius), {
+      offset: new Cesium.HeadingPitchRange(0, pitch, range),
       duration: 0.8,
     });
     return () => {

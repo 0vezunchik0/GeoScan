@@ -8,6 +8,8 @@
 - [x] Реализована классификация elevation, imagery, thermal, multispectral и scalar.
 - [x] Magadan DEM с 0% валидных значений получает статус `invalid`.
 - [x] Реализованы каталог, потоковая загрузка `.tif`/`.tiff` и фоновые задачи с прогрессом.
+- [x] Реализовано встроенное декодирование TIFF (tiles/strips, LZW, Deflate, PackBits, uint/int/float, overview-уровни) без ImageMagick и GDAL.
+- [x] Каталог автоматически находит `MyTest/`, дедуплицирует одинаковые файлы и поддерживает `GEOSCAN_DATA_DIR`.
 - [x] Реализованы PNG preview, thermal-стиль и image pyramid.
 - [x] Реализованы GLB и `tileset.json` для DEM.
 - [x] Backend переведён на FastAPI/Uvicorn с OpenAPI и healthcheck.
@@ -15,7 +17,7 @@
 - [x] Добавлены Dockerfile multi-stage, Docker Compose и Makefile.
 - [x] Проверены HTTP API, локальные Cesium assets, preview, image tile, thermal image, GLB и tileset.
 - [x] Docker smoke-test пройден: контейнер `healthy`, `/health` и все ключевые ресурсы отвечают `200`.
-- [x] Browser smoke-test пройден в Chromium: 10 карточек, `canvas=1`, `.cesium-viewer=1`, локальный Cesium online, ошибок запросов нет.
+- [x] Browser smoke-test пройден в Chromium: 12 карточек, `canvas=1`, `.cesium-viewer=1`, локальный Cesium online, ошибок запросов нет.
 - [x] Проверены переключение thermal-слоя, диагностика invalid Magadan DEM и upload с обработкой до `done: 100%`.
 - [x] Проверено, что upload файла с занятым именем получает новый ID, а исходный TIFF не изменяется.
 

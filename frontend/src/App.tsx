@@ -84,7 +84,7 @@ export function App() {
     ["CRS", selected.crs || "не определена"],
     ["NoData", selected.nodata === null ? "нет" : String(selected.nodata)],
     ["Границы", selected.bounds ? selected.bounds.map((value) => value.toFixed(5)).join(", ") : "нет"],
-    ["Overviews", selected.has_overviews ? "есть" : "нет"],
+    ["Overviews", selected.has_overviews ? `${selected.overview_count ?? ""} уровней`.trim() : "нет"],
   ] : [];
 
   return <div className="app-shell">

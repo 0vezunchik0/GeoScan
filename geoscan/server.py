@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .catalog import Catalog
-from .processing import render_style_preview
+from .catalog import Catalog, discover_source_root
+from .processing import max_tile_level, render_imagery_tile, render_preview, render_style_preview
 
 
 class GeoScanServer(ThreadingHTTPServer):
@@ -101,6 +101,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not dataset_id or self.catalog.get(dataset_id) is None:
                     self._error(404, "Набор не найден")
                     return
+                if len(parts) == 2 and parts[1] == "preview.png":
+                    target = self.catalog.output_dir(dataset_id) / "preview.png"
+                    if not target.is_file():
+                        try:
+                            render_preview(self.catalog.get(dataset_id), target)
+                        except Exception as error:
+                            self._error(500, f"Не удалось создать предпросмотр: {error}")
+                            return
+                    self._send_file(target, "image/png")
+                    return
                 if len(parts) == 3 and parts[1] == "style" and parts[2].endswith(".png"):
                     profile = self.catalog.get(dataset_id)
                     style = parts[2][:-4]
@@ -112,6 +122,35 @@ class Handler(BaseHTTPRequestHandler):
                             self._error(400, str(error))
                             return
                     self._send_file(target, "image/png")
+                    return
+                if len(parts) == 6 and parts[1] == "imagery" and parts[2] in {"tiles", "thermal"} and parts[5].endswith(".png"):
+                    flavor = parts[2]
+                    try:
+                        level, tile_x, tile_y = int(parts[3]), int(parts[4]), int(parts[5][:-4])
+                    except ValueError:
+                        self._error(400, "Некорректные координаты тайла")
+                        return
+                    profile = self.catalog.get(dataset_id)
+                    dataset_root = self.catalog.output_dir(dataset_id)
+                    static_tile = dataset_root / "imagery" / flavor / str(level) / str(tile_x) / f"{tile_y}.png"
+                    if static_tile.is_file():
+                        self._send_file(static_tile, "image/png")
+                        return
+                    style = "natural" if flavor == "tiles" else "thermal"
+                    try:
+                        count = 1 << level
+                        if level < 0 or level > max_tile_level(profile) or not (0 <= tile_x < count and 0 <= tile_y < count):
+                            raise ValueError("Недопустимые координаты тайла")
+                        cached = dataset_root / "imagery" / "hires" / style / str(level) / str(tile_x) / f"{tile_y}.png"
+                        if not cached.is_file():
+                            render_imagery_tile(profile, style, level, tile_x, tile_y, cached)
+                    except ValueError as error:
+                        self._error(404, str(error))
+                        return
+                    except Exception as error:
+                        self._error(500, f"Не удалось построить тайл высокого разрешения: {error}")
+                        return
+                    self._send_file(cached, "image/png")
                     return
                 target = self.catalog.output_dir(dataset_id).joinpath(*parts[1:])
                 try:
@@ -174,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def create_server(root: Path, host: str = "127.0.0.1", port: int = 8000) -> GeoScanServer:
     root = root.resolve()
-    source_root = root / "tiff"
+    source_root = discover_source_root(root)
     generated_root = root / "generated"
     frontend = root / "frontend" / "dist"
     if not (frontend / "index.html").is_file():

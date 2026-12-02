@@ -17,7 +17,7 @@ npm run build
 
 ## Проверки реального датасета
 
-Каталог обнаруживает 10 TIFF-файлов и классифицирует их как 4 elevation, 3 imagery, 1 thermal и 2 multispectral. Для Magadan DEM проверяется статус `invalid` с сообщением о 0% валидных значений.
+Каталог обнаруживает 12 TIFF-файлов: 10 в `MyTest/tiff/`, тестовый экспорт в корне `MyTest/` и загруженный через интерфейс `aicadgis-hybrid-dem-dem` в `generated/uploads/`. Копии с одинаковым SHA-256 дедуплицируются. Классификация: 5 elevation, 4 imagery, 1 thermal и 2 multispectral. Для Magadan DEM проверяется статус `invalid` с сообщением о 0% валидных значений.
 
 ## Проверки продуктов
 
@@ -26,12 +26,13 @@ npm run build
 ```text
 generated/111/preview.png
 generated/111/imagery/tiles/0/0/0.png
+generated/111/imagery/hires/natural/4/<x>/<y>.png   (после первого запроса)
 generated/111/terrain/tiles/r-low.glb
 generated/111/terrain/tiles/r.glb
 generated/111/terrain/tileset.json
 ```
 
-GLB начинается с заголовка glTF 2.0, содержит JSON и BIN chunks. PNG-файлы проходят проверку ImageMagick.
+GLB начинается с заголовка glTF 2.0, содержит JSON и BIN chunks. Детальный `r.glb` содержит сетку 513×513 (66 049 вершин, uint32-индексы), `r-low.glb` — удалённый LOD 65×65. PNG создаются встроенным encoder'ом: проверяются сигнатура, IHDR, zlib-поток и ненулевой размер. Для не-DEM наборов проверяется наличие `imagery/thermal/0/0/0.png`; для `111`, `15-10-cir` и `3bands` метаданные содержат `imageryMaxLevel` 4, 6 и 6 соответственно.
 
 ## HTTP smoke-test
 
@@ -45,7 +46,7 @@ curl -fsS http://127.0.0.1:8000/data/111/preview.png -o /tmp/geoscan-preview.png
 curl -fsS http://127.0.0.1:8000/data/111/terrain/tileset.json
 ```
 
-Ожидается HTTP 200, статус `ok`, каталог из 10 наборов и корректные PNG/JSON. Для новой задачи используйте `POST /api/datasets/111/process`, затем опрашивайте `GET /api/jobs/{job_id}` до `done`.
+Ожидается HTTP 200, статус `ok`, каталог из 12 наборов и корректные PNG/JSON. Для новой задачи используйте `POST /api/datasets/111/process`, затем опрашивайте `GET /api/jobs/{job_id}` до `done`. Предпросмотр и thermal-стиль генерируются по запросу, поэтому доступны ещё до запуска полной обработки.
 
 ## Docker smoke-test
 
@@ -58,7 +59,7 @@ docker compose down
 
 Healthcheck контейнера должен перейти в `healthy`. В ходе проверки также должны быть доступны `/cesium/Cesium.js`, `/cesium/Assets/Textures/NaturalEarthII/tilemapresource.xml` и production `index.html`.
 
-Фактический результат финального прогона: контейнер `healthy`, каталог содержит 10 наборов, все перечисленные ресурсы возвращают HTTP 200.
+Фактический результат финального прогона: контейнер `healthy`, каталог содержит 12 наборов, все перечисленные ресурсы возвращают HTTP 200.
 
 ## Браузерный сценарий
 
@@ -74,4 +75,4 @@ Healthcheck контейнера должен перейти в `healthy`. В х
 
 Среда без WebGL должна показывать понятное сообщение в интерфейсе. Полноценный рендер Cesium требует WebGL 1/2.
 
-Фактический Chromium smoke-test подтвердил `canvas=1`, `.cesium-viewer=1`, статус `CesiumJS · локальный bundle`, 10 карточек каталога, рабочий thermal-контроль и диагностическое сообщение Magadan DEM. Console errors, failed requests и HTTP-ошибки отсутствовали.
+Фактический Chromium smoke-test подтвердил `canvas=1`, `.cesium-viewer=1`, статус `CesiumJS · локальный bundle`, 12 карточек каталога, рабочий thermal-контроль и диагностическое сообщение Magadan DEM. Для всех наборов центр WGS84 bounds совпал с центром видимой области карты. Console errors, failed requests и HTTP-ошибки отсутствовали.
